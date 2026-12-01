@@ -170,6 +170,8 @@ async function chatOnce<S extends z.ZodType>(opts: ChatJsonOptions<S>, circuit =
   if (!baseUrl || !apiKey || !spec.model) throw new ModelUnavailableError(`Model ${opts.model} is not configured (${spec.baseUrlEnv}, ${spec.apiKeyEnv}${spec.key === "default" ? ", LLM_MODEL" : ""})`);
 
   const { request, temperature, maxTokens, userText } = requestFor(opts, spec);
+  const extra = spec.extra ?? {};
+  const hasReasoningEffort = Object.hasOwn(extra, "reasoning_effort");
   const timeoutMs = opts.timeoutMs ?? (circuit ? FAILOVER_TIMEOUT_MS : TIMEOUT_MS);
   let permit: CircuitPermit;
   const body: Record<string, unknown> = {
@@ -183,8 +185,16 @@ async function chatOnce<S extends z.ZodType>(opts: ChatJsonOptions<S>, circuit =
     temperature,
     max_tokens: maxTokens,
     ...(spec.jsonMode && opts.json !== false ? { response_format: { type: "json_object" } } : {}),
-    ...(spec.extra ?? {}),
+    ...extra,
   };
+  // Use the computed cap, including the reasoning budget, for completion-token requests.
+  if (hasReasoningEffort || Object.hasOwn(extra, "max_completion_tokens")) {
+    delete body.max_tokens;
+    body.max_completion_tokens = maxTokens;
+  }
+  if (hasReasoningEffort && extra.reasoning_effort !== "none") {
+    delete body.temperature;
+  }
 
   const receipt = await paidRequest(
     { ...request, fallbackFor },

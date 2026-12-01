@@ -9,6 +9,8 @@ import { upsertMaterial } from "@aihot/backend/content/materials";
 import { analyzeArticle } from "@aihot/backend/editorial/analyze";
 import { CAPABILITIES, type Capability } from "@aihot/backend/editorial/models";
 import { stopBoss } from "@aihot/backend/jobs/queue";
+import { chatJson } from "@aihot/backend/providers/llm";
+import { z } from "zod";
 
 // Nothing chosen per step: every capability falls back to the `default` model (a step the site
 // gives a model of its own is sent back to it by its environment variable).
@@ -54,4 +56,39 @@ test("one model runs the prefilter, both scores, the writing and the structure",
   assert.ok(seen.every((r) => r.model === "one-model"), "every request names the configured model");
   const services = await sql<{ service: string }[]>`SELECT DISTINCT service FROM receipts WHERE subject LIKE ${`article:${articleId}%`}`;
   assert.deepEqual(services.map((s) => s.service), ["llm"]);
+});
+
+test("Chat Completions sends the token cap and temperature supported by the model", async (t) => {
+  const bodies: Record<string, unknown>[] = [];
+  const probe = await stub((_hit, req) => {
+    bodies.push(JSON.parse(req.body));
+    return { choices: [{ message: { content: '{"ok":true}' } }] };
+  });
+  t.after(async () => {
+    delete process.env.LLM_EXTRA_JSON;
+    delete process.env.LLM_REASONING_TOKENS;
+    process.env.LLM_BASE_URL = `${provider.url}/v1`;
+    await probe.close();
+  });
+  process.env.LLM_BASE_URL = `${probe.url}/v1`;
+  process.env.LLM_REASONING_TOKENS = "1000";
+  const cases = [
+    { extra: { enable_thinking: false }, expected: { max_tokens: 1600, temperature: 0.2 } },
+    { extra: { max_completion_tokens: 1 }, expected: { max_completion_tokens: 1600, temperature: 0.2 } },
+    { extra: { reasoning_effort: "none" }, expected: { max_completion_tokens: 1600, temperature: 0.2 } },
+    { extra: { reasoning_effort: "low", max_tokens: 1, temperature: 0.2 }, expected: { max_completion_tokens: 1600 } },
+  ];
+  for (const [index, { extra, expected }] of cases.entries()) {
+    process.env.LLM_EXTRA_JSON = JSON.stringify(extra);
+    await chatJson({
+      model: "default", purpose: "test", subject: `request-parameters:${T}:${index}`,
+      promptVersion: "test", system: "", user: "Reply with JSON", schema: z.object({ ok: z.boolean() }),
+      maxTokens: 600,
+    });
+    const body = bodies.at(-1)!;
+    const parameters = Object.fromEntries(Object.entries(body).filter(([key]) =>
+      ["max_tokens", "max_completion_tokens", "temperature"].includes(key)));
+    assert.deepEqual(parameters, expected, JSON.stringify(extra));
+    assert.equal(body.reasoning_effort, "reasoning_effort" in extra ? extra.reasoning_effort : undefined);
+  }
 });
