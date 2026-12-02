@@ -62,6 +62,20 @@ test("RSS, HTML and JSON listings recover from a dropped connection, a second dr
   assert.equal(mockAgent.pendingInterceptors().filter(i => i.path === "/twice").length, 1);
 });
 
+test("HTML listings request markup from a server that wraps HTML for JSON clients", async () => {
+  const path = "/articles/";
+  const html = '<!DOCTYPE html>\n<div class="news"><a class="item" href="/article/1">An article</a></div>';
+  for (const parseMode of [undefined, "html"]) {
+    const pool = mockAgent.get(origin);
+    pool.intercept({ path, headers: { accept: /application\/json/ } })
+      .reply(200, JSON.stringify(html), { headers: { "content-type": "application/json" } });
+    pool.intercept({ path, headers: { accept: /text\/html/ } })
+      .reply(200, html, { headers: { "content-type": "text/html" } });
+    const items = await fetchWebList(source("web_list", { url: origin + path, parseMode, itemSelector: ".news > a.item" }));
+    assert.deepEqual(items.map(item => [item.title, item.url]), [["An article", origin + "/article/1"]]);
+  }
+});
+
 test("YouTube's intermittent 404 is retried with the same validators and accepts a valid 304", async () => {
   const s = source("rss", { feedUrl: youtube + channelPath });
   mockAgent.get(youtube).intercept({ path: channelPath }).reply(200, xml, { headers: { etag: '"saved"' } });

@@ -2,17 +2,24 @@
 // a checked name to an internal address; CONNECT loses the original HTTP host.
 // Exercise real HTTP CONNECT requests against a local proxy before fixing.
 import assert from "node:assert/strict";
-import { createServer, request as httpRequest } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import net from "node:net";
 import { after, test } from "node:test";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import dns from "node:dns/promises";
 import { createEgressProxy, createEgressResolver } from "@aihot/backend/lib/egress-proxy";
 
 // The MCP client has its own undici version; exercise the backend's actual HTTP implementation.
 const { fetch } = createRequire(new URL("../packages/backend/package.json", import.meta.url))("undici");
 
 const tunnels: string[] = [];
-const origin = createServer((req, res) => res.end(req.headers.host));
+const origin = createServer((req, res) => {
+  const url = new URL(req.url!, "http://origin");
+  if (url.pathname !== "/resolve") return res.end(req.headers.host);
+  const answer = url.searchParams.get("name") === "blocked.cn" ? "198.18.0.1" : "93.184.216.34";
+  res.setHeader("content-type", "application/dns-json");
+  res.end(JSON.stringify({ Status: 0, Answer: url.searchParams.get("type") === "A" ? [{ type: 1, data: answer, TTL: 30 }] : [] }));
+});
 const proxy = createServer();
 proxy.on("connect", (req, socket, head) => {
   tunnels.push(req.url!);
@@ -51,14 +58,16 @@ const halfInternalDns = createServer((req, res) => {
   res.setHeader("content-type", "application/dns-json");
   res.end(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: "10.0.0.6", TTL: 30 }] }));
 });
-const router = createServer((req, res) => {
+function forward(req: IncomingMessage, res: ServerResponse) {
   const forwarded = httpRequest(new URL(req.url!), { method: req.method, headers: req.headers }, (answer) => {
     res.writeHead(answer.statusCode!, answer.headers);
     answer.pipe(res);
   });
   forwarded.on("error", () => res.socket?.destroy());
   req.pipe(forwarded);
-});
+}
+const router = createServer(forward);
+proxy.on("request", forward);
 const dnsServers = [unreachable, publicDns, internalDns, halfInternalDns, router];
 await Promise.all(dnsServers.map((s) => new Promise<void>((r) => s.listen(0, "127.0.0.1", r))));
 const local = (s: net.Server, path = "") => `http://127.0.0.1:${(s.address() as net.AddressInfo).port}${path}`;
@@ -118,4 +127,32 @@ test("an internal answer still ends the lookup when the upstream's other query f
   const resolve = createEgressResolver(local(router), [local(halfInternalDns, "/dns-query"), local(publicDns, "/resolve")]);
   await assert.rejects(resolve("half.invalid"), /Blocked proxy address/);
   assert.equal(asked.get("93.184.216.34 half.invalid"), undefined);
+});
+
+test("the .cn opt-in uses proxy DNS and keeps .local on guarded direct DNS", async (t) => {
+  t.mock.method(dns, "lookup", async () => [{ address: "198.18.0.1", family: 4 }]);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  process.env.EGRESS_PROXY_URL = proxyUrl;
+  process.env.EGRESS_DNS_UPSTREAMS = local(origin, "/resolve");
+  process.env.EGRESS_PIN_DNS = "true";
+  process.env.ALLOW_PRIVATE_NETWORK_FETCH = "false";
+  delete process.env.EGRESS_PROXY_INCLUDE_CN;
+  const { guardedFetch } = await import("@aihot/backend/lib/http-fetch");
+  const { config } = await import("@aihot/backend/config");
+  const before = tunnels.length;
+  await assert.rejects(guardedFetch("http://feed.cn/list"), /Blocked private address/);
+  assert.equal(tunnels.length, before);
+
+  config.egressProxyIncludeCn = true;
+  assert.equal((await guardedFetch("http://feed.cn/list")).text(), "feed.cn");
+  assert.equal(tunnels.at(-1), "93.184.216.34:80");
+  const afterPublic = tunnels.length;
+  await assert.rejects(guardedFetch("http://feed.local./list"), /Blocked private address/);
+  assert.equal(tunnels.length, afterPublic);
+  await assert.rejects(guardedFetch("http://blocked.cn/list"), /Blocked proxy address/);
+  assert.ok(!tunnels.slice(afterPublic).includes("198.18.0.1:80"));
 });

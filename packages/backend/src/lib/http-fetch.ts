@@ -17,7 +17,7 @@ import { DEPLOYMENT, SITE } from "@aihot/site";
  * (egress-proxy.ts), and the tunnel goes to the checked address. "direct" is for paid APIs called
  * straight (Dajiala) and the site's own addresses. "direct-first" tries the proxy only if the
  * first connection times out before the request. A listing fetch from a host in PRIVATE_FEED_HOSTS
- * is connected directly too.
+ * is connected directly too. EGRESS_PROXY_INCLUDE_CN opts .cn names into proxy routing.
  */
 export type EgressRoute = "egress" | "direct" | "direct-first";
 
@@ -38,7 +38,9 @@ function hostOf(url: URL): string {
 function proxied(url: URL, route: EgressRoute, privateHosts: readonly string[]): boolean {
   if (route !== "egress" || !config.egressProxyUrl) return false;
   const host = hostOf(url);
-  return net.isIP(host) === 0 && !privateHosts.includes(host) && !host.endsWith(".cn") && !host.endsWith(".local") && !DEPLOYMENT.directFetchHosts.includes(host);
+  const dnsName = host.replace(/\.$/, "");
+  return net.isIP(host) === 0 && !privateHosts.includes(host) && !DEPLOYMENT.directFetchHosts.includes(host)
+    && !dnsName.endsWith(".local") && (config.egressProxyIncludeCn || !dnsName.endsWith(".cn"));
 }
 
 // Per-edition limits are optional; missing hosts keep the runtime default (normally 16 KiB).

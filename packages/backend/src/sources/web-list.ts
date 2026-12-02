@@ -83,7 +83,10 @@ async function fetchListingText(source: SourceRow): Promise<{ text: string; viaJ
     const page = await jinaRead(target, { purpose: "source_listing", subject: `source:${source.id}`, cacheToleranceSeconds: source.config.cacheToleranceSeconds, format, perRead: true });
     return { text: page.markdown, viaJina: true, base: source.config.baseUrl ?? target };
   }
-  const res = requireOk(await fetchListing(url, { headers: { accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8", ...languageHeaders(source.config.acceptLanguage) }, timeoutMs: 25_000 }));
+  const markdown = source.config.adapter !== "mimo_home" &&
+    (source.config.parseMode === "markdown" || source.config.parseMode === "markdown_changelog");
+  const accept = markdown ? "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8" : "text/html,application/xhtml+xml";
+  const res = requireOk(await fetchListing(url, { headers: { accept, ...languageHeaders(source.config.acceptLanguage) }, timeoutMs: 25_000 }));
   const text = res.text();
   contentDocument(text);
   return { text, viaJina: false, base: source.config.baseUrl ?? res.url };
