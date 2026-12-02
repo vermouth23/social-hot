@@ -36,7 +36,7 @@
 
 SocialHot 是一个社交领域热点网站。本仓库基于 [KKKKhazix/AIHOT](https://github.com/KKKKhazix/AIHOT) fork，用于搭建和运行 SocialHot。感谢原作者数字生命卡兹克开源网站框架、采集与精选流程、事件归组算法和出刊工具。
 
-演示阶段沿用上游提供的公开 AI 资讯示例信源。
+默认导入首批社交与约会行业信源。旧演示库切换请见 [信源](docs/sources.md#从-ai-演示库切换到-socialhot)。
 
 ## 它是怎么工作的
 

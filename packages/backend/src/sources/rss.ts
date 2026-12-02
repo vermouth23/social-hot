@@ -1,6 +1,6 @@
 // RSS 2.0 / Atom / RDF feeds.
 import { readPublicationDate } from "./dates.ts";
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import * as cheerio from "cheerio";
 import { languageHeaders, requireOk } from "../lib/http-fetch.ts";
 import { fetchListing } from "./listing-fetch.ts";
@@ -11,6 +11,7 @@ import { sha256, stableJson } from "../lib/ids.ts";
 import { normalizeUrl } from "../lib/url.ts";
 import { isVideoPageUrl } from "../lib/video-url.ts";
 import { FetchError, type Candidate, type SourceRow } from "./types.ts";
+import { fetchWebList } from "./web-list.ts";
 import { readsWhole } from "./uses.ts";
 
 const parser = new XMLParser({
@@ -180,16 +181,46 @@ interface RssValidator {
 
 export interface RssRead {
   candidates: Candidate[];
-  validator: RssValidator;
+  validator: RssValidator | null;
   notModified: boolean;
 }
 
 export async function fetchRss(source: SourceRow, opts: { force?: boolean } = {}): Promise<RssRead> {
   const url = String(source.config.feedUrl ?? "");
   if (!url) throw new FetchError("feedUrl missing");
+  const { fallbackFeedUrl, fallbackHtml, acceptLanguage, allowUrlPrefixes, denyUrlPrefixes, publishedAtUtcOffset } = source.config;
+  try {
+    return await readFeed(source, url, opts.force);
+  } catch (error) {
+    if (!fallbackFeedUrl && !fallbackHtml) throw error;
+    const failures = [`primary feed: ${error instanceof Error ? error.message : String(error)}`];
+    if (fallbackFeedUrl) {
+      try {
+        const read = await readFeed(source, fallbackFeedUrl, true);
+        return { ...read, validator: null };
+      } catch (error) {
+        failures.push(`fallback feed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (fallbackHtml) {
+      try {
+        const candidates = await fetchWebList({
+          ...source,
+          config: { ...fallbackHtml, parseMode: "html", acceptLanguage, allowUrlPrefixes, denyUrlPrefixes, publishedAtUtcOffset },
+        });
+        return { candidates, validator: null, notModified: false };
+      } catch (error) {
+        failures.push(`fallback HTML: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    throw new FetchError(failures.join("; "));
+  }
+}
+
+async function readFeed(source: SourceRow, url: string, force?: boolean): Promise<RssRead> {
   // Config changes can alter parsing/filtering even when the upstream bytes did not change.
   const configHash = sha256(stableJson(source.config));
-  const previous = !opts.force && source.cursor?.rss?.configHash === configHash ? source.cursor.rss as RssValidator : null;
+  const previous = !force && source.cursor?.rss?.configHash === configHash ? source.cursor.rss as RssValidator : null;
   const plain = { accept: "application/rss+xml, application/atom+xml, application/xml;q=0.9, */*;q=0.8", ...languageHeaders(source.config.acceptLanguage) };
   const headers: Record<string, string> = { ...plain };
   if (previous?.etag) headers["if-none-match"] = previous.etag;
@@ -208,9 +239,13 @@ export async function fetchRss(source: SourceRow, opts: { force?: boolean } = {}
     return { candidates: [], validator, notModified: true };
   }
   requireOk(res);
+  const xml = res.text();
+  if ((source.config.fallbackFeedUrl || source.config.fallbackHtml) && XMLValidator.validate(xml) !== true) {
+    throw new FetchError("not a well-formed RSS/Atom document");
+  }
   let doc: Record<string, any>;
   try {
-    doc = parser.parse(res.text());
+    doc = parser.parse(xml);
   } catch (e) {
     throw new FetchError(`feed parse error: ${String(e).slice(0, 200)}`);
   }

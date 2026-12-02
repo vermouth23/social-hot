@@ -376,7 +376,7 @@ export async function collectSource(sourceId: string, opts: { force?: boolean; x
       candidates = rss.candidates;
       // The first import keeps only part of the listing: the next run reads all of it once before
       // accepting 304s, for the recent entries the import left out. Persist validators only after store succeeds.
-      if (!firstImport) nextCursor.rss = rss.validator;
+      if (!firstImport && rss.validator) nextCursor.rss = rss.validator;
       else delete nextCursor.rss;
       if (rss.notModified) detail = { notModified: true, httpStatus: 304 };
     }

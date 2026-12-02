@@ -175,8 +175,9 @@ export function fromHtml(html: string, base: string, source: SourceRow): Candida
       const m = new RegExp(c.publishedAtRegex).exec($.html(el));
       date = readPublicationDate(m?.[1], c.publishedAtUtcOffset);
     }
+    const excerpt = c.summarySelector ? collapseWhitespace(el.find(c.summarySelector).first().text()).slice(0, 2000) : "";
     seen.add(url);
-    out.push({ url, title, ...date });
+    out.push({ url, title, ...date, ...(excerpt ? { excerpt } : {}) });
   }
   return out;
 }

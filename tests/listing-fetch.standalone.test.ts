@@ -74,7 +74,7 @@ test("YouTube's intermittent 404 is retried with the same validators and accepts
   const second = await fetchRss(s);
   assert.equal(second.notModified, true);
   assert.deepEqual(second.candidates, []);
-  assert.equal(second.validator.etag, '"saved"');
+  assert.equal(second.validator?.etag, '"saved"');
 });
 
 test("upstream 500 is retried once, but ordinary missing URLs and access/rate refusals are read once", async () => {
@@ -90,4 +90,42 @@ test("upstream 500 is retried once, but ordinary missing URLs and access/rate re
     assert.equal((await fetchListing(host + path)).status, status);
     assert.equal(hits, 1, host + path);
   }
+});
+
+test("an RSS source tries alternate feeds after invalid RSS and clears validators from fallback reads", async () => {
+  const s = source("rss", { feedUrl: origin + "/primary.xml", fallbackFeedUrl: origin + "/alternate.xml" });
+  mockAgent.get(origin).intercept({ path: "/primary.xml" }).reply(200, xml, { headers: { etag: '"primary"' } });
+  s.cursor = { rss: (await fetchRss(s)).validator };
+  mockAgent.get(origin).intercept({ path: "/primary.xml", headers: { "if-none-match": '"primary"' } })
+    .reply(200, "<rss><channel><item></channel></rss>");
+  mockAgent.get(origin).intercept({ path: "/alternate.xml", headers: headers => !headers["if-none-match"] })
+    .reply(200, xml, { headers: { etag: '"alternate"' } });
+  const fallback = await fetchRss(s);
+  assert.equal(fallback.candidates[0]?.title, "A new video");
+  assert.equal(fallback.validator, null);
+  assert.equal(fallback.notModified, false);
+
+  mockAgent.get(origin).intercept({ path: "/primary.xml" }).reply(200, "<html>Verify your browser</html>");
+  mockAgent.get(origin).intercept({ path: "/alternate.xml" }).reply(403, "");
+  await assert.rejects(fetchRss(s, { force: true }), /primary feed: not an RSS\/Atom document; fallback feed: HTTP 403/);
+});
+
+test("an RSS source can fall back to a scoped HTML list and still prefers a valid empty feed", async () => {
+  const s = source("rss", {
+    feedUrl: origin + "/releases.xml",
+    fallbackHtml: { url: origin + "/releases", itemSelector: ".release", linkSelector: "a", titleSelector: "h2", publishedAtSelector: "time" },
+    allowUrlPrefixes: [origin + "/news/"],
+  });
+  mockAgent.get(origin).intercept({ path: "/releases.xml" }).reply(404, "");
+  mockAgent.get(origin).intercept({ path: "/releases" }).reply(200, `
+    <div class="release"><h2>Release</h2><a href="/news/release">Read</a><time datetime="2026-11-18"></time></div>
+    <div class="release"><h2>Help</h2><a href="/help">Read</a></div>`);
+  const fallback = await fetchRss(s);
+  assert.deepEqual(fallback.candidates.map(c => [c.title, c.url, c.publicationTime]),
+    [["Release", origin + "/news/release", "2026-11-18"]]);
+  assert.equal(fallback.validator, null);
+  mockAgent.get(origin).intercept({ path: "/releases.xml" }).reply(200, "<rss><channel><title>Releases</title></channel></rss>");
+  const primary = await fetchRss(s);
+  assert.deepEqual(primary.candidates, []);
+  assert.ok(primary.validator);
 });

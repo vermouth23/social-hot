@@ -8,11 +8,13 @@ import type { SourceRow } from "./types.ts";
 const PUBLISHER = ["publisherRole", "publisherUrlPrefixes", "publisherRequiresDiscovery"];
 const COLLECTED = [...PUBLISHER, "_aihot", "allowUrlPrefixes", "denyUrlPrefixes", "ingestNoiseFilter", "itemUrlPrefixRewrite", "sortByPublishedAt", "detail", "fetchPublicContent", "publishedAfter", "acceptLanguage"];
 
+const HTML_SELECTORS = ["itemSelector", "linkSelector", "titleSelector", "publishedAtSelector", "summarySelector"];
+
 const KEYS: Record<SourceRow["kind"], string[]> = {
-  rss: [...COLLECTED, "feedUrl", "summaryIsBody", "preserveUrlFragment", "allowCategories", "denyCategories", "publishedAtUtcOffset"],
+  rss: [...COLLECTED, "feedUrl", "fallbackFeedUrl", "fallbackHtml", "summaryIsBody", "preserveUrlFragment", "allowCategories", "denyCategories", "publishedAtUtcOffset"],
   web_list: [
     ...COLLECTED, "url", "baseUrl", "parseMode", "adapter", "cacheToleranceSeconds", "linksStartLine", "preserveUrlFragment",
-    "itemSelector", "linkSelector", "titleSelector", "publishedAtSelector", "publishedAtRegex", "publishedAtUtcOffset",
+    ...HTML_SELECTORS, "publishedAtRegex", "publishedAtUtcOffset",
   ],
   json_list: [
     ...COLLECTED, "url", "mode", "method", "headers", "bodyJson", "jsonKey", "windowVar", "itemsPath", "itemsObjectValues",
@@ -28,7 +30,8 @@ const KEYS: Record<SourceRow["kind"], string[]> = {
 // Objects with fixed keys (headers and bodyJson are request data, free-form).
 const NESTED: Record<string, string[]> = {
   _aihot: ["initialBackfillLimit", "initialBackfillMonths"],
-  ingestNoiseFilter: ["dropMarkers", "dropMarkersTitleOnly", "keepIfMatches"],
+  ingestNoiseFilter: ["dropMarkers", "dropMarkersTitleOnly", "keepIfMatches", "requireAnyMatch"],
+  fallbackHtml: ["url", ...HTML_SELECTORS],
   itemUrlPrefixRewrite: ["from", "to"],
   requireBoolean: ["path", "equals"],
   minNumeric: ["path", "min"],
@@ -56,6 +59,12 @@ const VALUES: Record<string, string[]> = {
 const LANGUAGE_RANGE = String.raw`(?:[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*|\*)(?:;q=(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?))?`;
 const ACCEPT_LANGUAGE = new RegExp(`^${LANGUAGE_RANGE}(?: *, *${LANGUAGE_RANGE})*$`);
 
+function httpUrl(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const url = URL.parse(value);
+  return !!url && ["http:", "https:"].includes(url.protocol);
+}
+
 function utcInstant(value: unknown): boolean {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) return false;
   const date = new Date(value);
@@ -76,9 +85,21 @@ export function unsupportedConfig(kind: SourceRow["kind"], config: Record<string
       || value && (!config.urlTemplate || !config.urlTemplateFallback || !config.publishedAtPath))) out.push(key);
     else if (key === "acceptLanguage" && (typeof value !== "string" || !ACCEPT_LANGUAGE.test(value))) out.push(key);
     else if (key === "publisherUrlPrefixes" && (!Array.isArray(value) || !value.every(isValidPublisherPrefix))) out.push(key);
+    else if (key === "fallbackFeedUrl" && !httpUrl(value)) out.push(key);
+    else if (key === "fallbackHtml" && (!value || typeof value !== "object" || !("url" in value) || !httpUrl(value.url))) out.push(key);
     else if (VALUES[key] && !VALUES[key]!.includes(String(value))) out.push(`${key}=${String(value)}`);
     else if (NESTED[key] && value && typeof value === "object") {
       for (const sub of Object.keys(value)) if (!NESTED[key]!.includes(sub)) out.push(`${key}.${sub}`);
+      if (key === "fallbackHtml") {
+        for (const sub of HTML_SELECTORS) {
+          const selector = (value as Record<string, unknown>)[sub];
+          if (sub in value && (typeof selector !== "string" || !selector.trim())) out.push(`fallbackHtml.${sub}`);
+        }
+      }
+      if (key === "ingestNoiseFilter" && "requireAnyMatch" in value) {
+        const words = value.requireAnyMatch;
+        if (!Array.isArray(words) || !words.length || !words.every(word => typeof word === "string" && word.trim())) out.push("ingestNoiseFilter.requireAnyMatch");
+      }
       if (key === "detail" && "preserve" in value && !preserveRules((value as { preserve: unknown }).preserve)) out.push("detail.preserve");
     }
   }

@@ -36,7 +36,7 @@
 
 SocialHot covers trends and news in the social industry. This repository is a fork of [KKKKhazix/AIHOT](https://github.com/KKKKhazix/AIHOT) used to build and run SocialHot. Thanks to the original author, 数字生命卡兹克 (Khazix), for open-sourcing the website framework, collection and selection pipeline, event clustering, and publication tools.
 
-The demo uses the upstream sample sources for public AI news. The interface and generated content are in Chinese.
+The default sources cover the dating and social app industry. The interface and generated content are in Chinese.
 
 ## How it works
 

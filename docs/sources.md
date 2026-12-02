@@ -1,6 +1,39 @@
 # 信源
 
-信源在后台“信源”页管理：新建、试抓一次看看抓到什么、改频率、启停、看失败原因和最近的条目。首次启动时，`industry/sources.json` 里的示范信源会被导入。
+信源在后台“信源”页管理：新建、试抓一次看看抓到什么、改频率、启停、看失败原因和最近的条目。首次启动时，`industry/sources.json` 里的首批社交与约会信源会被导入。
+
+## 从 AI 演示库切换到 SocialHot
+
+`scripts/seed.ts` 只插入缺少的 ID，不覆盖已有设置，也不会停用旧演示源。切换已有库时，建议在启用新源采集之前完成以下操作：
+
+1. 在后台“信源”页按下面的 ID 找到已存在的旧源，暂停（`enabled=false`），并将参与方式设为“隔离”（`participation_mode=isolated`）。仅暂停会保留已经发布的内容。
+2. 等后台的重新发布任务完成。参与方式变更会让 worker 重建这些源的公开投影，无需调用模型，也会刷新缓存。核对首页精选、全部动态和热点里已撤下旧源内容。操作保留数据库里的旧文章和编辑记录。
+3. 在部署环境运行 `node --env-file=.env scripts/seed.ts` 补齐首批源，再按需试抓或开启采集。重复执行 seed 不会重新启用旧源。
+
+这 18 个 ID 对应旧演示源。
+
+```text
+rss-openai-news
+rss-google-deepmind
+rss-google-research
+rss-hugging-face
+rss-microsoft-research
+rss-nvidia-blog
+rss-aws-ml
+rss-github-ai
+rss-mistral
+rss-bair
+rss-the-verge-ai
+rss-techcrunch-ai
+rss-ars-technica-ai
+rss-mit-tech-review-ai
+rss-the-decoder
+rss-simon-willison
+rss-import-ai
+rss-latent-space
+```
+
+Match Group 的主采集入口是 IR RSS。财报可用 SEC EDGAR 的 submissions JSON（`https://data.sec.gov/submissions/CIK0000891103.json`）人工交叉核对。当前验证环境收到 HTTP 403，SEC 未加入默认采集。自动请求应使用可识别的 User-Agent（例如 `SocialHotBot/1.0 (+https://github.com/vermouth23/social-hot)`），并遵守公布的速率限制。参见 [SEC Fair Access](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)。
 
 ## 六种信源
 
@@ -15,7 +48,7 @@
 
 `json_list` 的地址或配置可能携带凭据，只跟随同源重定向（协议、主机和端口都相同）。若接口搬到另一个来源，请直接更新信源地址；不要依赖跨源跳转传递认证信息。
 
-抓取默认不连内网地址。订阅或列表地址指向自建在内网的服务时（比如同一 Docker 网络里的 RSSHub，地址写 `http://rsshub:1200/...`），在 `.env` 里设 `PRIVATE_FEED_HOSTS=rsshub`（逗号分隔的完整主机名，不区分大小写），重启 API 和 worker。放行只对 `rss` 的 `feedUrl`、`web_list` 与 `json_list` 的 `url` 本身生效，这些主机直连、不走 `EGRESS_PROXY_URL`；跳转到别的主机、文章正文、详情页、图片和图标仍按原规则拒绝内网地址，链路本地和云元数据地址（`169.254.0.0/16`、`100.100.100.200` 等）任何时候都拒绝。
+抓取默认不连内网地址。订阅或列表地址指向自建在内网的服务时（比如同一 Docker 网络里的 RSSHub，地址写 `http://rsshub:1200/...`），在 `.env` 里设 `PRIVATE_FEED_HOSTS=rsshub`（逗号分隔的完整主机名，不区分大小写），重启 API 和 worker。放行只对 `rss` 的 `feedUrl`、`fallbackFeedUrl`、`fallbackHtml.url`，以及 `web_list` 与 `json_list` 的 `url` 本身生效，这些主机直连、不走 `EGRESS_PROXY_URL`；跳转到别的主机、文章正文、详情页、图片和图标仍按原规则拒绝内网地址，链路本地和云元数据地址（`169.254.0.0/16`、`100.100.100.200` 等）任何时候都拒绝。
 
 每种信源认哪些配置项写在 [`config-keys.ts`](../packages/backend/src/sources/config-keys.ts)。填了不认识的配置项，保存会被拒绝、抓取会直接失败并在后台显示原因，不会悄悄退回通用解析。
 
@@ -38,6 +71,8 @@
 ```
 
 可选：`summaryIsBody`（确认文字订阅里的摘要就是全文时，将 RSS 的 `description`、Atom 的 `summary` 当正文，不再去抓原文页）、`allowCategories` / `denyCategories`（按订阅里的分类过滤）。
+
+可配置 `fallbackFeedUrl`（备用订阅地址）和 `fallbackHtml`（备用 HTML 列表对象）。顺序是主订阅、备用订阅、备用 HTML，只有前一步请求失败或正文并非有效订阅时才尝试下一步。有效的空订阅和 HTTP 304 都视为成功。备用响应的缓存验证器不会用于主订阅。若全部失败，错误会列出各阶段的原因。校验页不会被当作订阅。备用 HTML 对象接收 `url`、`itemSelector`、`linkSelector`、`titleSelector`、`publishedAtSelector`、`summarySelector`，使用下方 CSS 选择器的规则。语言、链接前缀和日期时区沿用 RSS 外层配置。
 
 所有信源的 YouTube、Vimeo 视频播放页都不作为文章正文提取。Media RSS 的视频描述保留为摘要，即使设置了 `summaryIsBody` 也不会把描述当成视频字幕；订阅通过 `content` / `content:encoded` 提供的真实文字仍可使用。其他文章中嵌入视频，不影响文章本身的正文读取。
 
@@ -79,7 +114,7 @@
 ```
 
 - `itemSelector` 在整个页面找条目；`linkSelector`、`titleSelector` 在每个条目内取第一个匹配节点，也可以匹配条目自身。选 `.news-list` 只会得到一个容器，通常只取到第一条新闻；只写 `div` 又会混入嵌套容器。要选重复出现的新闻节点。
-- 链接取自 `href`；`/posts/first` 等相对链接按列表重定向后的最终地址解析，也可用 `baseUrl` 指定基准地址。标题取节点文字。重复链接会合并；Markdown 列表先出现“Read more”等按钮、后出现真实标题时，使用真实标题。指向列表自身的链接通常会跳过。
+- 链接取自 `href`；`/posts/first` 等相对链接按列表重定向后的最终地址解析，也可用 `baseUrl` 指定基准地址。标题取节点文字。可用 `summarySelector` 取卡片摘要文字，采集前的关键词过滤也会检查这段摘要。重复链接会合并；Markdown 列表先出现“Read more”等按钮、后出现真实标题时，使用真实标题。指向列表自身的链接通常会跳过。
 - 日期在条目内查找 `publishedAtSelector`，依次尝试 `datetime`、`content`、`title` 属性和文字，无法解析的提示文字不会遮住同一节点的有效日期。没有时区的日期时间可用 `publishedAtUtcOffset`（默认 `+08:00`）；自带时区的时间保留原时区语义，纯 `YYYY-MM-DD` 按该信源时区（`publishedAtUtcOffset`）的零点读，`publicationTime` 保留这个日历日。不完整的月份、产品版本号和不存在的日历日期不作为发布日期。
 - `parseMode`：普通网页默认 `html`；`markdown` 按 Markdown 链接读；`docusaurus_changelog` 读更新日志标题；`intercom_changelog` 按 Intercom 帮助中心的日期章节读取标题和正文，每节保留自己的网址锚点，默认按 UTC 日历日读取，也可指定 `publishedAtUtcOffset`。需要 Jina 时，显式把 `url` 写成 `https://r.jina.ai/https://目标站/路径` 并配置 `JINA_API_KEY`，不是抓不到就自动切换。Jina 默认返回 Markdown；要继续使用 CSS 选择器，显式设 `parseMode: "html"`。
 - `detail`：列表缺日期、标题或摘要时抓详情页补齐（`publishedAtSelector`、`titleSelector`、`summarySelector` 等）。`maxFetches` 是每轮最多读几篇详情页，不设时为 0，即一篇都不读：每读一篇就多一次请求，所以要信源自己声明。读取失败或本轮 `maxFetches` 用完的条目，后续抓取继续补全；补元数据时保留已确认的正文。已有真实标题不会因为列表仍写“Read the Blog”而被换回按钮文字，也不会仅因标题较长再次读取详情。需要强制使用详情标题时设置 `titleAuthoritative: true`。详情页和正文提取读到不带时区的时间时，先用 `detail.publishedAtUtcOffset`，未设则继承信源的 `publishedAtUtcOffset`，两处都未设时默认 `+08:00`。RSS、JSON 列表也可以用 `detail`。
@@ -121,6 +156,8 @@
 }
 ```
 
+- JSON POST 可设 `method: "POST"` 和 `bodyJson`。适配器会以 `application/json` 发送该对象。
+- 原始 HTML 的脚本里嵌有 JSON 时，可用 `mode: "html_json_key"` 和 `jsonKey` 查找同名数组（例如 Next.js 的 `__NEXT_DATA__`）。省略 `itemsPath` 时使用这个数组，无需执行 JavaScript。
 - 接口本身返回数组时，省略 `itemsPath`。`titlePaths`、`summaryPaths`、`authorPaths` 是候选路径数组，按顺序取第一个非空值，例如 `["title", "name"]`。
 - 已有完整网址时用 `{raw:url}`；只有 slug 时可用 `https://example.com/posts/{slug}`。`{字段路径}` 会编码字段值，`{raw:字段路径}` 原样插入。JSON 列表不会自动把相对网址补成绝对网址，模板应产出完整的 HTTP(S) 地址。
 - `summaryIsBody`：确认接口里的摘要就是全文时设为 `true`，把 `summaryPaths` 取到的文字当正文，不再去抓原文页。
@@ -222,6 +259,12 @@ http.createServer((req, res) => {
   - `publisherUrlPrefixes`：`T1` 信源自己文章网址的前缀，比如 `["https://example.com/blog/"]`。别的信源（聚合站、转帖）带来的这些网址的文章，只要能认定是唯一一个官方信源的，就改记到它名下。网页列表信源不写时，认它自己列表所在的路径（这篇也要在它的列表里出现过）。
   - `publisherRole`：`T1_5` 账号的身份，`organization`（机构官方账号）或 `person`（官方人员）。再填上信源的 `owner_entity_id`（`industry/taxonomy.ts` 的 `ENTITIES` id），这个账号发的、主体正是这家公司的新闻，就能当代表报道（排在 `T1` 之后）。
 - **全文**：`site_fulltext` 决定站内能不能显示全文，`syndicate_fulltext` 决定全文 RSS 能不能带正文。两者**默认都关**，只显示摘要和原文链接；来源明确允许时再打开。公众号、付费墙内容不会因为技术上抓得到就获得全文展示。
+
+## 采集关键词过滤
+
+媒体信源可设 `"ingestNoiseFilter": { "requireAnyMatch": ["tinder", "约会平台"] }`。标题或列表摘要至少命中一个词才保留，按不区分大小写的子串匹配。`requireAnyMatch` 必须是非空字符串数组。通过这项检查后，`keepIfMatches` 仍只负责豁免 `dropMarkers`（标题或摘要）和 `dropMarkersTitleOnly`（仅标题）。单独配置 `keepIfMatches` 不限制收录范围。
+
+GDI 和预留的 OPW 同属 Courtland Brooks。以后启用 OPW 时沿用行业媒体的关键词白名单，按同一事件归组，并在后台给两源设相同的 `signal_group_id`，使它们在同一事件的热度中只算一个参与方。
 
 ## 抓取频率
 

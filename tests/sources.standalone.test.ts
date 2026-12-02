@@ -539,3 +539,34 @@ test("single-source backend helpers agree on body fetching, Jina prefixes, X sno
     ["mend_wording", "prefilter_article", "score_article", "structure_article", "summarize_article", "understand_article"],
   );
 });
+
+test("required keywords gate title or listing summary before noise marker exemptions", () => {
+  const config = { ingestNoiseFilter: { requireAnyMatch: ["Tinder", "约会平台"], dropMarkers: ["广告"], keepIfMatches: ["财报"] } };
+  const filtered = (title: string, excerpt = "", f = config.ingestNoiseFilter) =>
+    noiseFiltered({ url: "https://example.org/item", title, excerpt } as never, { config: { ingestNoiseFilter: f } } as never);
+  assert.equal(filtered("TINDER 推出新服务"), false);
+  assert.equal(filtered("行业分析", "约会平台的订阅收入增长"), false);
+  assert.equal(filtered("无关公司的财报"), true);
+  assert.equal(filtered("Tinder 广告"), true);
+  assert.equal(filtered("Tinder 财报解读", "广告收入"), false);
+  assert.equal(noiseFiltered({ title: "无关话题" } as never, { config: { ingestNoiseFilter: { keepIfMatches: ["tinder"] } } } as never), false);
+});
+
+test("source config accepts listing fallbacks and requires nonempty keyword arrays", () => {
+  const fallback = { fallbackFeedUrl: "https://example.org/atom.xml", fallbackHtml: { url: "https://example.org/news", itemSelector: "article", summarySelector: "p" } };
+  assert.deepEqual(unsupportedConfig("rss", fallback), []);
+  assert.deepEqual(unsupportedConfig("web_list", { summarySelector: "p", ingestNoiseFilter: { requireAnyMatch: ["Tinder"] } }), []);
+  assert.deepEqual(unsupportedConfig("web_list", fallback), ["fallbackFeedUrl", "fallbackHtml"]);
+  assert.deepEqual(unsupportedConfig("rss", { fallbackFeedUrl: "file:///feed", fallbackHtml: { url: "https://example.org/news", sort: true, itemSelector: 1 } }),
+    ["fallbackFeedUrl", "fallbackHtml.sort", "fallbackHtml.itemSelector"]);
+  for (const requireAnyMatch of [[], [""], [" "], [42], "Tinder"]) {
+    assert.deepEqual(unsupportedConfig("rss", { ingestNoiseFilter: { requireAnyMatch } }), ["ingestNoiseFilter.requireAnyMatch"]);
+  }
+});
+
+test("HTML list summaries can qualify a headline for a keyword-filtered source", () => {
+  const source = { config: { itemSelector: "a", titleSelector: "h2", summarySelector: "p", ingestNoiseFilter: { requireAnyMatch: ["tinder"] } } } as never;
+  const [item] = fromHtml('<a href="/item"><h2>Industry news</h2><p>Tinder   adds a feature</p></a>', "https://example.org/news", source);
+  assert.equal(item?.excerpt, "Tinder adds a feature");
+  assert.equal(noiseFiltered(item!, source), false);
+});
