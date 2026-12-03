@@ -40,3 +40,15 @@ test("an externally reported calendar day stays date-only through storage", asyn
   assert.equal(row!.publication_time, "2026-10-13");
   assert.equal(row!.published_at_claim.toISOString(), "2026-10-13T00:00:00.000Z");
 });
+
+test("only in-process ingestion can supply an evidence summary", async () => {
+  const sourceId = `test-summary-ingest-${tag()}`;
+  const title = "Store change";
+  const bodyText = "Version 1 to 2. Original: https://example.org/store";
+  await ingestItems({ sourceId, items: [{ title, url: `https://example.org/${sourceId}/push`, bodyText }] });
+  const trusted = { sourceId, items: [{ title, url: `https://example.org/${sourceId}/worker`, bodyText }] };
+  assert.equal((await ingestItems(trusted, { trustedBody: true })).created, 1);
+  assert.equal((await ingestItems(trusted, { trustedBody: true })).created, 0);
+  const rows = await sql`SELECT body_text, body_status FROM articles WHERE source_id = ${sourceId} ORDER BY url`;
+  assert.deepEqual(rows.map(row => [row.body_text, row.body_status]), [[null, "pending"], [bodyText, "ok"]]);
+});

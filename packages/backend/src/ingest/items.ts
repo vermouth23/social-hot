@@ -22,10 +22,11 @@ interface ItemIn {
   url?: unknown;
   publishedAt?: unknown;
   author?: unknown;
+  bodyText?: unknown;
   raw?: { _aihot?: { backfill?: boolean; baseline?: boolean } } & Record<string, unknown>;
 }
 
-export async function ingestItems(body: { sourceId?: unknown; sourceName?: unknown; items?: unknown }): Promise<{ ok: true; created: number }> {
+export async function ingestItems(body: { sourceId?: unknown; sourceName?: unknown; items?: unknown }, { trustedBody = false } = {}): Promise<{ ok: true; created: number }> {
   const sourceId = typeof body.sourceId === "string" ? body.sourceId.trim() : "";
   const items = Array.isArray(body.items) ? (body.items as ItemIn[]) : [];
   if (!sourceId || !items.length) throw new IngestError(400, "sourceId and items[] required");
@@ -58,6 +59,8 @@ export async function ingestItems(body: { sourceId?: unknown; sourceName?: unkno
       url: rawUrl,
       title,
       author: typeof it.author === "string" ? it.author.slice(0, 200) : null,
+      // In-process collectors may supply their own evidence summary. HTTP reports still use page extraction.
+      bodyText: trustedBody && typeof it.bodyText === "string" ? it.bodyText.trim().slice(0, 8000) || null : null,
       ...publication,
       raw: it.raw ?? null,
       via: "ingest",

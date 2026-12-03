@@ -1,0 +1,10 @@
+{
+  "name": "@aihot/product-watch",
+  "private": true,
+  "type": "module",
+  "exports": { "./server": "./server.ts" },
+  "dependencies": {
+    "@aihot/backend": "*",
+    "linkedom": "0.18.13"
+  }
+}

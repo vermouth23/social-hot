@@ -306,3 +306,26 @@ Content-Type: application/json
 - `sourceId` 不存在时会自动建一个 `external` 信源，默认不进公开页面：到后台把它的参与方式改成 `editorial` 才会出现在站上。
 - 在后台暂停信源后，推送接口返回 409，不再接收新文章；恢复信源后可以继续推送。
 - 条目的 `raw._aihot.backfill` 为 `true` 时按历史回灌处理（不进入“今天”、不推送）。
+
+## SocialHot 产品动作快照
+
+产品动作任务每小时第 23 分钟按上海时间运行，随 `COLLECT_ENABLED` 启停。白名单位于 `modules/product-watch/paths.ts`，涵盖 Tinder、Hinge、Azar 的美国区商店、已确认的 Zendesk JSON 栏目与单篇，以及 Tinder 官方订阅档位页。监控信源由 worker 登记为 `external`、`editorial`、T1，每个产品的 iOS 与 Android 分开。可在后台停用单个监控信源。
+
+快照存放在 `AIHOT_DATA_DIR/product-watch`（Compose 容器内为 `/data/product-watch`）。任务在首次成功观测时建立基线，后续只提交变更摘要。Azar 的 HTTP、可解析性和 Lookup 条数单独记录，访问失败只代表观测异常。运行详情见后台任务 `product-watch.check`。Zendesk 栏目当前均为单页，出现分页时会在任务详情报告并保留上一份完整快照。
+
+可在当前部署环境单次验证白名单响应。探测使用临时快照，不写数据库。
+
+```bash
+node --env-file-if-exists=.env modules/product-watch/scripts/check.ts
+```
+
+现有库中的三个行业媒体信源需要单独补词。该操作保留原词和其余配置，可重复执行。
+
+```bash
+# 本地部署
+node --env-file-if-exists=.env modules/product-watch/scripts/update-filters.ts
+# Compose 部署，构建并更新 worker 后在 worker 容器中运行
+sudo docker compose exec -T worker node modules/product-watch/scripts/update-filters.ts
+```
+
+以后启用 OPW 时，沿用 GDI 的 `requireAnyMatch` 词表（包含本次新增词），并与 GDI 按事件去重。
