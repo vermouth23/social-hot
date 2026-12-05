@@ -33,7 +33,7 @@ rss-import-ai
 rss-latent-space
 ```
 
-Match Group 的主采集入口是 IR RSS。财报可用 SEC EDGAR 的 submissions JSON（`https://data.sec.gov/submissions/CIK0000891103.json`）人工交叉核对。当前验证环境收到 HTTP 403，SEC 未加入默认采集。自动请求应使用可识别的 User-Agent（例如 `SocialHotBot/1.0 (+https://github.com/vermouth23/social-hot)`），并遵守公布的速率限制。参见 [SEC Fair Access](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)。
+Match Group 通过 IR RSS 采集。Hello Group（CIK `0001610601`）通过 SEC EDGAR Atom 采集，每次请求 `count=10`，使用默认的 `Mozilla/5.0 (compatible; SocialHotBot/1.0; +<站点 URL>/about)` 爬虫 User-Agent。两者均未配置 SEC submissions JSON，该接口在验证环境返回 HTTP 403。参见 [SEC Fair Access](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)。
 
 ## 六种信源
 

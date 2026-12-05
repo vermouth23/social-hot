@@ -1,5 +1,5 @@
 {
-  "$comment": "SocialHot 首批默认信源。seed 只补缺，不停用旧示例源，切换步骤见 docs/sources.md。暂缓：OPW（https://onlinepersonalswatch.com/feed/，403 或校验页时用 https://onlinepersonalswatch.com/），与 GDI 同属 Courtland Brooks，接入时按事件归组去重并为两源设同一 signal_group_id；Hello Group、JOYY 的英文端返回 403，后续可分别核对 SEC CIK 0001610601、0001530238；Yalla 可用 https://ir.yalla.com/News-Releases?pagetemplate=rss，备用 https://ir.yalla.com/News-Releases?l=10；赤子城 IR 列表需携带 type_finance_day 等参数并读取港交所 PDF；Emerald Chat 暂缓。",
+  "$comment": "SocialHot 首批默认信源。seed 只补缺，不停用旧示例源，切换步骤见 docs/sources.md。暂缓：OPW（https://onlinepersonalswatch.com/feed/，403 或校验页时用 https://onlinepersonalswatch.com/），与 GDI 同属 Courtland Brooks，接入时按事件归组去重并为两源设同一 signal_group_id；JOYY 的英文端返回 403，后续可核对 SEC CIK 0001530238；Yalla 可用 https://ir.yalla.com/News-Releases?pagetemplate=rss，备用 https://ir.yalla.com/News-Releases?l=10；赤子城 IR 列表需携带 type_finance_day 等参数并读取港交所 PDF；Emerald Chat 暂缓。",
   "sources": [
     {
       "id": "rss-tinder-pressroom",
@@ -49,6 +49,19 @@
       "kind": "rss",
       "config": {
         "feedUrl": "https://ir.mtch.com/rss/pressrelease.aspx"
+      },
+      "tier": "T1",
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-hello-group-sec",
+      "name": "Hello Group 投资者披露（SEC）",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001610601&type=&dateb=&owner=include&count=10&output=atom"
       },
       "tier": "T1",
       "participation_mode": "editorial",
