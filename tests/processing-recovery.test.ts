@@ -8,10 +8,10 @@ import { closeDb, sql } from "@aihot/backend/db";
 import { groupArticle } from "@aihot/backend/events/group";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { rerun } from "@aihot/backend/admin/content";
-import { processArticle, queueProcessing, registerContentJobs, sweepUnprocessed } from "@aihot/backend/jobs/content";
+import { processArticle, queueProcessing, registerContentJobs, requeueFailed, sweepUnprocessed } from "@aihot/backend/jobs/content";
 import { enqueue, getBoss, QUEUES, stopBoss } from "@aihot/backend/jobs/queue";
 import { recoverStaleWork, releaseReceipt } from "@aihot/backend/operations/recover";
-import { ReceiptUnknownError } from "@aihot/backend/providers/receipts";
+import { assertAccepted, failureKind, ReceiptUnknownError } from "@aihot/backend/providers/receipts";
 
 const T = tag();
 const SOURCE = `recovery-${T}`;
@@ -40,6 +40,7 @@ const provider = await stub(async (_hit, request) => {
 pointModels(provider.url);
 
 before(async () => {
+  await getBoss();
   await sql`INSERT INTO sources (id,name,kind,tier,participation_mode,next_fetch_at)
     VALUES (${SOURCE},'Recovery','rss','T1','editorial','2100-01-01')`;
 });
@@ -66,6 +67,32 @@ const queuedMinuteAgo = () => sql`UPDATE pgboss.job SET start_after = start_afte
 async function waitFor(check: () => Promise<boolean>) {
   await pollFor(check, "queue to settle", 15_000);
 }
+
+test("regional model denials retry with backoff, other access refusals stay terminal", () => {
+  for (const [code, kind] of [["unsupported_country_region_territory", "outage"], ["invalid_api_key", "refused"], ["forbidden", "refused"]]) {
+    assert.throws(() => assertAccepted("llm", 403, JSON.stringify({ error: { code } })), error => failureKind(error) === kind);
+  }
+});
+
+test("sweep resumes a legacy regional refusal once and manual backfill preserves unknown receipts", async () => {
+  const legacy = await article("regional");
+  const terminal = await article("exhausted");
+  const unknown = await article("unsettled");
+  const message = 'llm HTTP 403: {"code":"unsupported_country_region_territory","message":"unsupported region"}';
+  await sql`UPDATE articles SET processing_state = 'failed', processing_error = ${message},
+    processing_attempts = CASE WHEN id = ${legacy} THEN 1 ELSE 9 END, created_at = now() - interval '1 hour'
+    WHERE id IN (${legacy}, ${terminal})`;
+  await sql`UPDATE articles SET processing_state = 'failed', processing_error = 'receipt 123 outcome unknown' WHERE id = ${unknown}`;
+  await sweepUnprocessed();
+  const [resumed] = await sql`SELECT processing_state, processing_attempts, processing_retry_at > now() AS waiting FROM articles WHERE id = ${legacy}`;
+  assert.deepEqual([resumed!.processing_state, resumed!.processing_attempts, resumed!.waiting], ["new", 1, true]);
+  await sql`UPDATE articles SET processing_retry_at = now() - interval '1 minute' WHERE id = ${legacy}`;
+  assert.equal((await sweepUnprocessed()).enqueued, 1);
+  assert.equal((await sweepUnprocessed()).enqueued, 0);
+  assert.equal((await requeueFailed(null)).requeued, 1);
+  assert.equal((await requeueFailed(null)).requeued, 0);
+  assert.equal((await sql`SELECT processing_state FROM articles WHERE id = ${unknown}`)[0]!.processing_state, "failed");
+});
 
 test("a failed audit rolls back the receipt release and the processing job", async () => {
   const id = await article("atomic");

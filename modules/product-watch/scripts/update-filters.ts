@@ -1,5 +1,5 @@
 import { closeDb, sql } from "@aihot/backend/db";
-import { filterSourceIds, productWatchWords } from "../filters.ts";
+import { baijingWords, filterSourceIds, productWatchWords } from "../filters.ts";
 
 try {
   await sql.begin(async tx => {
@@ -10,8 +10,10 @@ try {
       if (!row || !filter || !Array.isArray(filter.requireAnyMatch)) {
         throw new Error(`${id} 缺少 requireAnyMatch，未更新任何信源`);
       }
-      const words = [...new Set([...filter.requireAnyMatch, ...productWatchWords])];
-      if (words.length === filter.requireAnyMatch.length) continue;
+      const required = id === "json-baijing" ? [...productWatchWords, ...baijingWords] : productWatchWords;
+      const missing = required.filter(word => !filter.requireAnyMatch!.includes(word));
+      if (!missing.length) continue;
+      const words = [...filter.requireAnyMatch, ...missing];
       await tx`UPDATE sources SET config = jsonb_set(config, '{ingestNoiseFilter,requireAnyMatch}', ${tx.json(words)}) WHERE id = ${id}`;
     }
   });

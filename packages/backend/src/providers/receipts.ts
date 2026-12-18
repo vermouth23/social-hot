@@ -169,7 +169,9 @@ export function assertAccepted(service: string, status: number, body: string): v
   const detail = code ? JSON.stringify({ code, message: message.slice(0, 500) }) : body.slice(0, 500);
   const error = `${service} HTTP ${status}: ${detail}`;
   const accessRefused = providerAccessRefused(service, error);
-  throw new ProviderRejectedError(error, status, status >= 500 || (status === 429 && !accessRefused), accessRefused);
+  // A changing egress region can temporarily deny every article. Other 403s remain terminal.
+  const regionUnavailable = status === 403 && code === "unsupported_country_region_territory";
+  throw new ProviderRejectedError(error, status, regionUnavailable || status >= 500 || (status === 429 && !accessRefused), accessRefused);
 }
 
 export interface CallOutcome {

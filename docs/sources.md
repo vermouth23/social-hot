@@ -311,7 +311,7 @@ Content-Type: application/json
 
 产品动作任务每小时第 23 分钟按上海时间运行，随 `COLLECT_ENABLED` 启停。白名单位于 `modules/product-watch/paths.ts`，涵盖 Tinder、Hinge、Azar 的美国区商店、已确认的 Zendesk JSON 栏目与单篇，以及 Tinder 官方订阅档位页。监控信源由 worker 登记为 `external`、`editorial`、T1，每个产品的 iOS 与 Android 分开。可在后台停用单个监控信源。
 
-快照存放在 `AIHOT_DATA_DIR/product-watch`（Compose 容器内为 `/data/product-watch`）。任务在首次成功观测时建立基线，后续只提交变更摘要。Azar 的 HTTP、可解析性和 Lookup 条数单独记录，访问失败只代表观测异常。运行详情见后台任务 `product-watch.check`。Zendesk 栏目当前均为单页，出现分页时会在任务详情报告并保留上一份完整快照。
+快照存放在 `AIHOT_DATA_DIR/product-watch`（Compose 容器内为 `/data/product-watch`）。任务在首次成功观测时建立基线，后续只提交变更摘要。Azar 连续两次收到 404、410 或有效的空 Lookup 才确认下架，恢复可解析后报告一次重新上架。请求或解析失败只记告警，并中断未确认的连续计数。App Store 内购只比较同名唯一标价，订阅档位名称增减需连续两次一致。Google Play 忽略纯日期变化。官方帮助中心与订阅档位页的有效更新可独立证明页面发生变化。运行详情见后台任务 `product-watch.check`。Zendesk 栏目当前均为单页，出现分页时会在任务详情报告并保留上一份完整快照。
 
 可在当前部署环境单次验证白名单响应。探测使用临时快照，不写数据库。
 
@@ -319,7 +319,7 @@ Content-Type: application/json
 node --env-file-if-exists=.env modules/product-watch/scripts/check.ts
 ```
 
-现有库中的三个行业媒体信源需要单独补词。该操作保留原词和其余配置，可重复执行。
+现有库中的三个行业媒体信源需要单独补词。白鲸仅用标题和摘要匹配，补充随机匹配、语聊房、AI 陪伴和竞品名等词。该操作保留原词和其余配置，可重复执行。
 
 ```bash
 # 本地部署

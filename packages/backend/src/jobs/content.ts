@@ -237,6 +237,13 @@ export async function registerExtractionJobs(boss: PgBoss) {
  * (pg-boss refuses the duplicate while it still exists). Returns the jobs actually created.
  */
 export async function sweepUnprocessed(): Promise<{ enqueued: number }> {
+  // Older workers stopped at the first regional 403. Resume on the same backoff ladder,
+  // preserving the attempt count so an exhausted request cannot loop through this sweep.
+  await sql`UPDATE articles SET processing_state = 'new', processing_queued_at = NULL,
+      processing_retry_at = updated_at + ${RETRY_MINUTES[0]} * interval '1 minute'
+    WHERE processing_state = 'failed' AND processing_attempts = 1
+      AND processing_error ~ '^[^ ]+ HTTP 403: [{]"code":"unsupported_country_region_territory"'
+      AND discovered_at > now() - interval '30 days'`;
   const rows = await sql<{ id: string }[]>`
     SELECT id FROM articles
     WHERE processing_state = 'new' AND created_at < now() - interval '3 minutes'
@@ -271,8 +278,9 @@ export const failureGroupSql = (column = "processing_error") =>
  */
 export async function requeueFailed(group: string | null): Promise<{ requeued: number }> {
   const rows = await sql<{ id: string }[]>`
-    UPDATE articles SET processing_state = 'new', processing_attempts = 0, processing_retry_at = NULL, processing_error = NULL
+    UPDATE articles SET processing_state = 'new', processing_attempts = 0, processing_retry_at = NULL, processing_queued_at = NULL, processing_error = NULL
     WHERE processing_state = 'failed' AND discovered_at > now() - interval '30 days'
+      AND coalesce(processing_error, '') !~ '^receipt [0-9]+ outcome unknown$'
       AND (${group}::text IS NULL OR ${failureGroupSql()} = ${group})
     RETURNING id`;
   for (const r of rows.slice(0, 500)) await queueProcessing(r.id);

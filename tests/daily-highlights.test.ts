@@ -15,6 +15,7 @@ import { editionAt, tag } from "./setup.ts";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { SELECTION } from "@aihot/industry/selection";
 import { closeDb, sql } from "@aihot/backend/db";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { stopBoss } from "@aihot/backend/jobs/queue";
@@ -86,8 +87,9 @@ test("a thin issue fills its highlights with the window's best reports it left o
   await fact([best, runnerUp]);
   const second = await report("第二值得看的", hoursBefore(day, 6), 71, false);
   await fact([second]);
-  const third = await report("刚过门槛的", hoursBefore(day, 7), 61, false);
-  const below = await report("差一分的", hoursBefore(day, 2), 59, false);
+  const floor = Math.min(...Object.values(SELECTION.thresholds));
+  const third = await report("刚过门槛的", hoursBefore(day, 7), floor, false);
+  const below = await report("差一分的", hoursBefore(day, 2), floor - 1, false);
   const followUp = await report("前一期事件的新进展", hoursBefore(day, 3), 80, false);
   await fact([followUp], covered);
   const outside = await report("窗口之前的", hoursBefore(day, 25), 90, false);
@@ -99,7 +101,7 @@ test("a thin issue fills its highlights with the window's best reports it left o
   const c = await content(day);
   assert.equal(c.leadItemId, lead);
   assert.deepEqual(carried(c).filter((id) => id !== lead).filter((id) => !c.picks?.some((p) => p.itemId === id)), [], "the issue itself still carries one entry");
-  assert.deepEqual(c.picks?.map((p) => p.itemId), [best, second, third], "best first, one per event, at least 60");
+  assert.deepEqual(c.picks?.map((p) => p.itemId), [best, second, third], "best first, one per event, at least the lowest selection threshold");
   assert.deepEqual(c.highlights, [best, second, third]);
   for (const id of [runnerUp, sameAsLead, below, followUp, outside, signal, nextIssues]) assert.ok(!c.highlights.includes(id), id);
   assert.equal(c.metrics.totalEvents, 1, "a highlight filled in is not one of the issue's events");
@@ -122,7 +124,7 @@ test("a thin issue fills its highlights with the window's best reports it left o
   assert.ok(!agent.includes("第二值得看的"), "a withdrawn report is not handed to Agents");
 });
 
-test("an issue's own entries come first; one with three highlights of its own, or a quiet day, gets none filled in", async () => {
+test("an issue uses its own entries first and a public report can lead when none was selected", async () => {
   const day = "2021-04-06";
   const lead = await report("头条", hoursBefore(day, 9), 92, true);
   const next = await report("第二件大事", hoursBefore(day, 8), 90, true);
@@ -149,9 +151,11 @@ test("an issue's own entries come first; one with three highlights of its own, o
   await fact([scored]);
   await composeDaily(quiet);
   const q = await content(quiet);
-  assert.equal(q.leadItemId, null, "a quiet day");
+  assert.equal(q.leadItemId, scored);
+  assert.equal(q.metrics.totalEvents, 1);
   assert.deepEqual(q.highlights, []);
-  assert.equal(q.picks, undefined, "a quiet day says nothing new happened: nothing is filled in");
+  assert.equal(q.picks, undefined);
+  assert.equal((await sql`SELECT selected FROM publications WHERE article_id = ${scored}`)[0]!.selected, false);
 });
 
 test("the highlights never keep a selection out of the next issue, and never show an event twice in a week", async () => {

@@ -15,7 +15,7 @@ import { sql } from "../db.ts";
 import { currentSignals } from "../events/hot.ts";
 import { pickRepresentative, representativePriority, REPRESENTATIVE_COLUMNS, type RepresentativeIdentity } from "../publication/representative.ts";
 import { factSources } from "../publication/coverage.ts";
-import { evidenceCondition, listedCondition, ownFactEvidenceCondition } from "../publication/scope.ts";
+import { browsedCondition, evidenceCondition, listedCondition, ownFactEvidenceCondition } from "../publication/scope.ts";
 
 export interface ReportSectionDef { key: string; label: string }
 
@@ -80,7 +80,7 @@ export interface DailyEntry extends ReportEntry {
   related?: RelatedReport[];
   /** The latest earlier issue that covered this event. */
   followUp?: string;
-  /** Carried for its official post and independent coverage, though none of its reports was selected. */
+  /** Carried in this issue without promoting any report to the selected feed. */
   fillIn?: true;
 }
 
@@ -335,6 +335,18 @@ async function missedFacts(start: Date, end: Date): Promise<Array<{ key: string;
     .map(([key, members]) => ({ key, rows: members }));
 }
 
+/** If no selected or independently covered fact survives, use the same list readers can browse.
+ * Keep these in the normal fact/story, memory and per-source pass. Never borrow a later selection. */
+async function publicReports(start: Date, end: Date): Promise<ReportRow[]> {
+  return sql<ReportRow[]>`
+    SELECT ${REPORT_FIELDS}
+    FROM publications p JOIN sources s ON s.id = p.source_id
+    LEFT JOIN facts f ON f.id = p.fact_id AND ${ownFactEvidenceCondition()}
+    ${LIVE_STORY_JOIN}
+    WHERE ${browsedCondition(end)} AND NOT p.selected AND NOT p.backfill AND s.participation_mode = 'editorial'
+      AND p.timeline_at >= ${start} AND p.timeline_at < ${end}`;
+}
+
 /** The window's public reports the editors scored: none means judging did not run there, not a quiet day. */
 async function judgedReports(start: Date, end: Date): Promise<number> {
   const [row] = await sql<{ n: number }[]>`
@@ -365,7 +377,13 @@ export async function dailyEdition(date: string, start: Date, end: Date): Promis
     ...[...groupBy(selected, factKeyOf)].map(([key, rows]) => ({ key, rows, selected: true })),
     ...missed.map((m) => ({ ...m, selected: false })),
   ];
-  const kept = raw.filter((f) => !memory.keys.has(f.key) && !f.rows.some((r) => memory.keys.has(`a:${r.id}`)));
+  const unseen = (f: typeof raw[number]) => !memory.keys.has(f.key) && !f.rows.some((r) => memory.keys.has(`a:${r.id}`));
+  if (!raw.some(unseen)) {
+    for (const [key, rows] of groupBy(await publicReports(start, end), factKeyOf)) {
+      raw.push({ key, rows, selected: false });
+    }
+  }
+  const kept = raw.filter(unseen);
   const factIds = [...new Set(kept.map((f) => f.rows[0]!.fact_id).filter((id): id is number => id !== null))];
   const sourcesOf = await factSources(factIds, end);
   const facts: Fact[] = kept.map((f) => {

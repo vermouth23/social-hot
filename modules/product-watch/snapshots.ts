@@ -15,6 +15,9 @@ export interface Observation {
 
 export interface Snapshot extends Observation {
   revision: number;
+  missing?: number;
+  pendingTiers?: string[];
+  multiPriceNames?: string[];
 }
 
 function changed(before: unknown, after: unknown): boolean {
@@ -50,6 +53,47 @@ function helpChanges(before: HelpArticle[], after: HelpArticle[]): Change[] {
   return changes;
 }
 
+export function missingListing(status: string): boolean {
+  return /^HTTP (404|410)$|^HTTP 200，Lookup resultCount=0$/.test(status);
+}
+
+// Top IAP is a sample. A name can represent multiple durations or offers, with no SKU identifier.
+function offers(items: AppStore["purchases"]) {
+  const prices = new Map<string, Set<string>>();
+  for (const item of items) {
+    const name = item.name.toLowerCase().replace(/\s+/g, " ").trim();
+    if (!prices.has(name)) prices.set(name, new Set());
+    prices.get(name)!.add(item.price);
+  }
+  const tiers = [...prices.keys()].filter(name => /subscription|membership|premium|platinum|gold|plus|supreme|hinge(\+|x|one)|tinder select|会员|订阅/.test(name)).sort();
+  return { prices, tiers };
+}
+
+function purchaseChanges(a: AppStore, b: AppStore, before: Snapshot, next: Snapshot): string[] {
+  const old = offers(a.purchases), current = offers(b.purchases);
+  const changes: string[] = [];
+  // A later subset may contain just one of several known prices for the same display name.
+  const ambiguous = new Set(before.multiPriceNames);
+  for (const [name, prices] of [...old.prices, ...current.prices]) if (prices.size > 1) ambiguous.add(name);
+  if (ambiguous.size) next.multiPriceNames = [...ambiguous].sort();
+  for (const [name, prices] of current.prices) {
+    const prior = old.prices.get(name);
+    if (prior && !ambiguous.has(name) && !prior.has([...prices][0]!)) {
+      changes.push(`${name} 标价 ${[...prior][0]} → ${[...prices][0]}`);
+    }
+  }
+  // Keep the confirmed names through one rotation. Two matching samples confirm a tier change.
+  const confirmed = before.pendingTiers ?? old.tiers;
+  if (changed(confirmed, current.tiers)) {
+    if (changed(old.tiers, current.tiers)) next.pendingTiers = confirmed;
+    else {
+      for (const name of current.tiers) if (!confirmed.includes(name)) changes.push(`样例新增订阅档位 ${name}`);
+      for (const name of confirmed) if (!current.tiers.includes(name)) changes.push(`样例不再展示订阅档位 ${name}`);
+    }
+  }
+  return changes;
+}
+
 function noteSummary(notes: string | null): string {
   return notes ? `新说明摘录：${notes.replace(/\s+/g, " ").slice(0, 180)}` : "本次未展示更新说明";
 }
@@ -64,9 +108,23 @@ export function advanceSnapshot(
   const current = observation.facts;
   let version = iosVersion;
   if (facts?.kind === "app-store") version = facts.value.current.version;
-  if (path.listing && before && before.status !== observation.status) {
-    changes.push({ kind: "listing", label: "在架状态变化", summary: `${before.status} → ${observation.status}。这是商店观测状态。` });
+  if (path.listing) {
+    const confirmed = before?.missing === 2;
+    if (missingListing(observation.status)) {
+      next.missing = Math.min(2, (before?.missing ?? 0) + 1);
+      if (!confirmed && next.missing === 2 && old) {
+        changes.push({ kind: "listing", label: "在架状态变化", summary: `连续两次确认未上架（${observation.status}）` });
+      }
+    } else if (!current) {
+      // A failed observation interrupts a pending streak, never a confirmed delisting.
+      if (confirmed) next.missing = 2;
+      if (before) next.status = before.status;
+    } else if (confirmed) {
+      changes.push({ kind: "listing", label: "在架状态变化", summary: `连续两次确认未上架后恢复在架（${observation.status}）` });
+    }
   }
+  if (!current && before?.pendingTiers) next.pendingTiers = before.pendingTiers;
+  if (!current && before?.multiPriceNames) next.multiPriceNames = before.multiPriceNames;
   if (current?.kind === "app-store" && old?.kind === "app-store") {
     const a = old.value, b = current.value;
     const summary: string[] = [];
@@ -75,11 +133,8 @@ export function advanceSnapshot(
     if (a.current.notes !== b.current.notes) summary.push(noteSummary(b.current.notes));
     if (changed(a.history, b.history)) summary.push(`版本历史窗口变化（${a.history.length} → ${b.history.length} 条）`);
     if (summary.length) changes.push({ kind: "release", label: "版本与更新说明变化", summary: summary.join("。") });
-    if (changed(a.purchases, b.purchases)) {
-      const display = (items: AppStore["purchases"]) => items.map(({ name, price }) => `${name} ${price}`).join("、") || "无样例";
-      changes.push({ kind: "iap", label: "内购样例变化",
-        summary: `按页面顺序，变更前：${display(a.purchases)}。变更后：${display(b.purchases)}` });
-    }
+    const purchases = purchaseChanges(a, b, before!, next);
+    if (purchases.length) changes.push({ kind: "iap", label: "内购样例变化", summary: purchases.join("。") });
   }
   if (current?.kind === "lookup" && old?.kind === "lookup" && current.value.release && old.value.release && changed(old.value.release, current.value.release)) {
     const a = old.value.release, b = current.value.release;
@@ -91,7 +146,10 @@ export function advanceSnapshot(
   if (current?.kind === "play" && old?.kind === "play") {
     const a = old.value, b = current.value;
     const summary: string[] = [];
-    if (a.updatedOn !== b.updatedOn) summary.push(`Updated on：${a.updatedOn} → ${b.updatedOn}（商店原样）`);
+    version = b.version ?? undefined;
+    if (a.version && b.version && a.version !== b.version) summary.push(`版本 ${a.version} → ${b.version}`);
+    if (a.price && b.price && a.price !== b.price) summary.push(`内购价格 ${a.price} → ${b.price}`);
+    if (a.title && b.title && a.title !== b.title) summary.push(`商品名称 ${a.title} → ${b.title}`);
     if (a.notes !== b.notes) summary.push(noteSummary(b.notes));
     if (a.descriptionHash !== b.descriptionHash) summary.push("商品简介正文变化");
     if (summary.length) changes.push({ kind: "release", label: "商店信息变化", summary: summary.join("。") });
@@ -116,6 +174,8 @@ export function advanceSnapshot(
       raw: { originalUrl, monitoredUrl: path.url, change: change.kind, editedAt: change.editedAt ?? null },
     };
   });
-  if (before && !changed(before.facts, next.facts) && before.status === next.status) next.revision = before.revision;
+  if (before && !changed(before.facts, next.facts) && before.status === next.status &&
+      before.missing === next.missing && !changed(before.pendingTiers, next.pendingTiers) &&
+      !changed(before.multiPriceNames, next.multiPriceNames)) next.revision = before.revision;
   return { next, items };
 }

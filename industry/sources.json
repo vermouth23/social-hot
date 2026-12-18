@@ -1,5 +1,5 @@
 {
-  "$comment": "SocialHot 首批默认信源。seed 只补缺，不停用旧示例源，切换步骤见 docs/sources.md。暂缓：OPW（https://onlinepersonalswatch.com/feed/，403 或校验页时用 https://onlinepersonalswatch.com/），与 GDI 同属 Courtland Brooks，接入时按事件归组去重并为两源设同一 signal_group_id；JOYY 的英文端返回 403，后续可核对 SEC CIK 0001530238；Yalla 可用 https://ir.yalla.com/News-Releases?pagetemplate=rss，备用 https://ir.yalla.com/News-Releases?l=10；赤子城 IR 列表需携带 type_finance_day 等参数并读取港交所 PDF；Emerald Chat 暂缓。",
+  "$comment": "SocialHot 首批默认信源。seed 只补缺，不停用旧示例源，切换步骤见 docs/sources.md。暂缓：OPW（https://onlinepersonalswatch.com/feed/，403 或校验页时用 https://onlinepersonalswatch.com/），与 GDI 同属 Courtland Brooks，接入时按事件归组去重并为两源设同一 signal_group_id；JOYY 的英文端返回 403，后续可核对 SEC CIK 0001530238；Yalla 可用 https://ir.yalla.com/News-Releases?pagetemplate=rss，备用 https://ir.yalla.com/News-Releases?l=10；赤子城 IR 列表需携带 type_finance_day 等参数并读取港交所 PDF。",
   "sources": [
     {
       "id": "rss-tinder-pressroom",
@@ -195,7 +195,29 @@
             "super like",
             "azar",
             "azarlive",
-            "hyperconnect"
+            "hyperconnect",
+            "随机社交",
+            "视频社交",
+            "语音社交",
+            "音视频社交",
+            "社交出海",
+            "出海社交",
+            "社交新品",
+            "社交App",
+            "社交 App",
+            "社交软件",
+            "语聊房",
+            "随机匹配",
+            "视频匹配",
+            "AI陪伴",
+            "AI 陪伴",
+            "AI伴侣",
+            "AI 伴侣",
+            "虚拟伴侣",
+            "bumble",
+            "grindr",
+            "love8",
+            "sitch"
           ]
         }
       },

@@ -91,6 +91,8 @@ export interface EditorialEventCopyOutcome {
 }
 
 export interface EditorialPolicy {
+  /** A monitored first-party update establishes one occurrence even without a second report. */
+  confirmedUpdate?: (article: { url: string; title: string; bodyText: string | null; source: { kind: string; firstParty: boolean; tags?: string[] } }) => boolean;
   /** Receipt purposes produced during analyzeArticle that should resume the article when an unknown receipt is released (jobs/content.ts). */
   analysisPurposes?: readonly string[];
   /** Reviews an analysed or provider-refused item before its analysis row is saved (editorial/analyze.ts). */

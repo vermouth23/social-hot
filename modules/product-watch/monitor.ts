@@ -5,7 +5,7 @@ import { config } from "@aihot/backend/config";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
 import { watchPaths, type WatchPath } from "./paths.ts";
 import { hash, parseAppStore, parseHelp, parseLookup, parsePlay, parseTiers } from "./parsers.ts";
-import { advanceSnapshot, type Facts, type Observation, type Snapshot } from "./snapshots.ts";
+import { advanceSnapshot, missingListing, type Facts, type Observation, type Snapshot } from "./snapshots.ts";
 
 export function readObservation(path: WatchPath, status: number, body: string): Observation {
   if (status !== 200) return { status: `HTTP ${status}`, facts: null };
@@ -34,16 +34,12 @@ export function readObservation(path: WatchPath, status: number, body: string): 
 }
 
 async function fetchPath(path: WatchPath) {
-  try {
-    const response = await guardedFetch(path.url, {
-      timeoutMs: 15_000,
-      maxRedirects: 0,
-      headers: { "accept-language": "en-US,en;q=0.9" },
-    });
-    return { status: response.status, body: response.text() };
-  } catch {
-    return { status: 0, body: "" };
-  }
+  const response = await guardedFetch(path.url, {
+    timeoutMs: 15_000,
+    maxRedirects: 0,
+    headers: { "accept-language": "en-US,en;q=0.9" },
+  });
+  return { status: response.status, body: response.text() };
 }
 
 type WatchItem = ReturnType<typeof advanceSnapshot>["items"][number];
@@ -71,7 +67,7 @@ export async function runWatch({
         throw error;
       },
     );
-    const response = await request(path);
+    const response = await request(path).catch(() => ({ status: 0, body: "" }));
     let observation: Observation;
     let error: string | undefined;
     try {
@@ -87,7 +83,9 @@ export async function runWatch({
     }
 
     const { next, items } = advanceSnapshot(path, previous, observation, new Date().toISOString(), iosVersions.get(path.sourceId));
-    const observedListing = path.listing && (previous || /^HTTP (404|410)$|resultCount=0$/.test(observation.status));
+    const missing = path.listing && missingListing(observation.status);
+    if (!observation.facts && !missing) error ??= observation.status;
+    const observedListing = path.listing && (previous || missing);
     if (observation.facts || observedListing) {
       if (items.length) await ingest(path, items);
       if (next.revision !== previous?.revision) {
@@ -96,7 +94,7 @@ export async function runWatch({
         await rename(pending, filename);
       }
     }
-    results.push({ url: path.url, status: observation.status, error, events: items.length, baseline: !previous && Boolean(observation.facts || observedListing),
+    results.push({ sourceId: path.sourceId, url: path.url, status: observation.status, error, events: items.length, baseline: !previous && Boolean(observation.facts || observedListing),
       lookupLag: observation.facts?.kind === "lookup" && iosVersions.has(path.sourceId) &&
         iosVersions.get(path.sourceId) !== observation.facts.value.release?.version
         ? { listing: iosVersions.get(path.sourceId), lookup: observation.facts.value.release?.version } : undefined });

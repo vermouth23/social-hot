@@ -3,13 +3,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { installModules } from "@aihot/backend/modules";
+import { normalizeStructure, StructureSchema, type AnalyzeInputArticle } from "@aihot/backend/editorial/analyze";
 import { noiseFiltered } from "@aihot/backend/sources/filters";
 import type { SourceRow } from "@aihot/backend/sources/types";
 import sources from "../../../industry/sources.json" with { type: "json" };
-import { filterSourceIds, productWatchWords } from "../filters.ts";
+import { baijingWords, filterSourceIds, productWatchWords } from "../filters.ts";
 import { readObservation, runWatch } from "../monitor.ts";
 import { watchPaths } from "../paths.ts";
-import { advanceSnapshot } from "../snapshots.ts";
+import { productWatch } from "../server.ts";
+import { advanceSnapshot, type Snapshot } from "../snapshots.ts";
 
 const app = watchPaths.find(path => path.product === "Azar" && path.kind === "app-store")!;
 const play = watchPaths.find(path => path.product === "Azar" && path.kind === "play")!;
@@ -73,32 +76,84 @@ test("store baseline and repeated observations are silent, a version-only change
   assert.notEqual(recorded.at(-1)!.url, iap.url);
 });
 
-test("Azar listing parse failure and recovery are separate from version and IAP facts", () => {
-  const listed = readObservation(app, 200, apple("7.16.0"));
-  const baseline = advanceSnapshot(app, null, listed, now);
-  assert.equal(baseline.items.length, 0);
-  const blocked = advanceSnapshot(app, baseline.next, { status: "HTTP 200，无法解析", facts: null }, now);
-  assert.match(blocked.items[0]!.title, /7\.16\.0 在架状态变化/);
-  assert.equal(blocked.items.length, 1);
-  const restored = advanceSnapshot(app, blocked.next, listed, now);
-  assert.match(restored.items[0]!.title, /在架状态变化/);
-  assert.notEqual(restored.items[0]!.url, blocked.items[0]!.url);
-
-  const missing = readObservation(lookup, 200, '{"resultCount":0,"results":[]}');
-  const empty = advanceSnapshot(lookup, null, missing, now);
-  const found = readObservation(lookup, 200, '{"resultCount":1,"results":[{"trackId":972558973,"version":"7.15.0"}]}');
-  const recovered = advanceSnapshot(lookup, empty.next, found, now, "7.16.0");
-  assert.match(recovered.items[0]!.bodyText, /resultCount=0.*resultCount=1/);
+test("only two consecutive clean misses change the listing, including across worker restarts", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "product-watch-listing-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const recorded: string[] = [];
+  async function run(status: number, body = apple("7.16.0")) {
+    const [result] = await runWatch({ directory, paths: [app],
+      request: async () => { if (!status) throw new Error("timeout"); return { status, body }; },
+      ingest: async (_, items) => { recorded.push(...items.map(item => item.bodyText)); } });
+    return result!;
+  }
+  await run(200);
+  for (const status of [0, 403, 503, 200]) {
+    assert.ok((await run(status, "unparseable")).error);
+    await run(200);
+  }
+  await run(404);
+  await run(0);
+  await run(404);
+  assert.deepEqual(recorded, []);
+  await run(410);
+  await run(404);
+  await run(0);
+  assert.equal(recorded.length, 1);
+  assert.match(recorded[0]!, /连续两次/);
+  await run(200);
+  await run(200);
+  assert.equal(recorded.length, 2);
+  assert.match(recorded[1]!, /恢复在架/);
 });
 
-test("Play dates stay as observed and release notes can be absent", () => {
-  const html = (date: string) => `<link rel="canonical" href="${play.url}">
+test("Lookup zero counts require confirmation and a legacy request failure is not a delisting", () => {
+  const missing = readObservation(lookup, 200, '{"resultCount":0,"results":[]}');
+  const found = readObservation(lookup, 200, '{"resultCount":1,"results":[{"trackId":972558973,"version":"7.15.0"}]}');
+  const initial = advanceSnapshot(lookup, { ...found, status: "请求失败", revision: 1 }, found, now);
+  assert.equal(initial.items.length, 0);
+  const once = advanceSnapshot(lookup, initial.next, missing, now);
+  assert.equal(once.items.length, 0);
+  assert.equal(advanceSnapshot(lookup, once.next, found, now).items.length, 0);
+  assert.equal(advanceSnapshot(lookup, once.next, missing, now).items.length, 1);
+});
+
+test("IAP rotation is silent, stable subscription tier additions and removals are reported once", () => {
+  let previous: Snapshot | null = null;
+  function sample(...names: string[]) {
+    const observation = readObservation(app, 200, apple("7.1"));
+    assert.ok(observation.facts?.kind === "app-store");
+    observation.facts.value.purchases = names.map(pair => {
+      const [name, price] = pair.split(":");
+      return { name: name!, price: price! };
+    });
+    const { next, items } = advanceSnapshot(app, previous, observation, now);
+    previous = next;
+    return items.map(item => item.bodyText);
+  }
+  const gold = "Tinder Gold:$9", plus = "Tinder Plus:$4", other = "Tinder Gold:$19";
+  assert.deepEqual(sample(gold, plus, other), []);
+  assert.deepEqual(sample(other, gold, plus), []);
+  assert.deepEqual(sample(gold, "Boost:$3"), []);
+  assert.deepEqual(sample(gold, plus, other), []);
+  assert.deepEqual(sample(gold, other), []);
+  assert.match(sample(other, gold)[0]!, /不再展示订阅档位 tinder plus/);
+  assert.deepEqual(sample(gold, plus), []);
+  assert.match(sample(gold, plus)[0]!, /新增订阅档位 tinder plus/);
+  assert.deepEqual(sample(plus, gold), []);
+  assert.deepEqual(sample(other, plus), [], "one of several previously observed prices rotated in");
+});
+
+test("Play ignores update dates but retains substantive changes", () => {
+  const html = `<link rel="canonical" href="${play.url}"><h1>Azar</h1>
     <section><header><h2>About this app</h2></header><div><div data-g-id="description">Synthetic description</div>
-    <div><div>Updated on</div><div>${date}</div></div></div></section>`;
-  const before = advanceSnapshot(play, null, readObservation(play, 200, html("Dec 2, 2026")), now);
-  const after = advanceSnapshot(play, before.next, readObservation(play, 200, html("Dec 3, 2026")), now);
-  assert.match(after.items[0]!.title, /Google Play US（版本号未公开）/);
-  assert.match(after.items[0]!.bodyText, /Dec 2, 2026 → Dec 3, 2026/);
+    <div><div>Updated on</div><div>Dec 2, 2026</div></div></div></section>
+    <div>Current Version</div><div>7.1</div><div>In-app purchases</div><div>$1–$9</div>`;
+  const before = advanceSnapshot(play, null, readObservation(play, 200, html), now);
+  const update = (next: string) => advanceSnapshot(play, before.next, readObservation(play, 200, next), now).items;
+  assert.deepEqual(update(html.replace("Dec 2", "Dec 3")), []);
+  for (const text of ["Synthetic description", "7.1", "$1–$9", "Azar"]) {
+    assert.equal(update(html.replace(text, text + " updated")).length, 1);
+  }
 });
 
 test("Zendesk uses the selected article, body hashes and edited_at", () => {
@@ -114,7 +169,28 @@ test("Zendesk uses the selected article, body hashes and edited_at", () => {
   assert.match(diff.items[0]!.bodyText, /正文哈希变化/);
   assert.equal(diff.items[0]!.raw.originalUrl, original);
   assert.equal(diff.items[0]!.publishedAt, edited);
+  const official = { ...diff.items[0]!, source: { firstParty: true, kind: "external", tags: ["product-watch"] } };
+  const confirm = productWatch.editorial!.confirmedUpdate!;
+  assert.ok(confirm(official));
+  assert.ok(!confirm({ ...official, url: official.url.replace("help.hinge.co", "example.org") }));
+  assert.ok(!confirm({ ...official, source: { ...official.source, tags: [] } }));
   assert.throws(() => readObservation(help, 200, doc("<p>old</p>", now).replace(help.id!, "123")), /Zendesk/);
+});
+
+test("a confirmed official tier page edit establishes an occurrence, without inventing a price change", t => {
+  installModules([productWatch]);
+  t.after(() => installModules([]));
+  const tiers = watchPaths.find(path => path.kind === "tiers")!;
+  const page = (text: string) => readObservation(tiers, 200, `<html><head><title>Subscription Tiers</title></head><body><main><h1>Tinder</h1>${text}</main></body></html>`);
+  const before = advanceSnapshot(tiers, null, page("Gold"), now);
+  const [change] = advanceSnapshot(tiers, before.next, page("Gold and Plus"), now).items;
+  const article: AnalyzeInputArticle = { ...change!, id: "tiers", revision: 1, author: null, publishedAt: null,
+    media: [], xPost: null, excerpt: null, source: { name: "Tinder 官网", firstParty: true, tier: "T1", kind: "external", tags: ["product-watch"] } };
+  const unknown = StructureSchema.parse({ scope: "unknown", fact: null });
+  const normalized = normalizeStructure(unknown, article);
+  assert.equal(normalized.scope, "single");
+  assert.equal(normalized.fact, null);
+  assert.equal(normalizeStructure(unknown, { ...article, url: "https://example.org" }).scope, "unknown");
 });
 
 test("product vocabulary recovers WHIF and unrelated outbound headlines still drop", () => {
@@ -129,4 +205,14 @@ test("product vocabulary recovers WHIF and unrelated outbound headlines still dr
       assert.equal(filtered(title), true);
     }
   }
+});
+
+test("Baijing matches domain terms in either headline or synopsis without broad financial keywords", () => {
+  const source = sources.sources.find(row => row.id === "json-baijing") as unknown as SourceRow;
+  assert.ok(baijingWords.every(word => source.config.ingestNoiseFilter!.requireAnyMatch!.includes(word)));
+  for (const title of ["随机社交在东南亚增长", "语聊房出海", "Grindr 发布财报", "AI 陪伴新品榜"]) {
+    assert.equal(noiseFiltered({ title, url: "https://example.com" }, source), false);
+    assert.equal(noiseFiltered({ title: "本周收入", excerpt: title, url: "https://example.com" }, source), false);
+  }
+  assert.equal(noiseFiltered({ title: "游戏行业收入与价格变化", url: "https://example.com" }, source), true);
 });

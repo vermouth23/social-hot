@@ -17,6 +17,7 @@ import { chatJson } from "../providers/llm.ts";
 import { completeReceipt } from "../providers/receipts.ts";
 import { shutdownSignal } from "../lib/shutdown.ts";
 import { emit } from "../modules.ts";
+import { listedCondition } from "../publication/scope.ts";
 import { arrangeDaily, candidates, dailyEdition, dailyPicks, periodEntries, sectionKeyOf, SECTIONS, type Candidate, type EditionEntry } from "./edition.ts";
 
 export const REPORT_VERSION = promptVersion("report-period", "report-period-sections", "report-period-no-sections");
@@ -88,6 +89,8 @@ function windowPoint(at: Date): string {
 /** The highlights a daily's front page lists after its lead (今日看点). */
 const DAILY_HIGHLIGHTS = 3;
 
+class EmptyDailyWindow extends Error {}
+
 /**
  * Daily report for Beijing date D covers the 24 hours up to the site's edition time on D (EDITION_TIMES).
  * Its most important entry leads, in its own words, and the next three are today's highlights; a thin issue
@@ -101,8 +104,8 @@ export async function composeDaily(date: string, reason?: string): Promise<{ key
   const end = beijingAt(date, EDITION_TIMES.daily);
   const start = new Date(end.getTime() - 86400000);
   const edition = await dailyEdition(date, start, end);
-  // Nothing judged in the window is a failure upstream, not a quiet day: the run fails and is caught up later.
-  if (edition.entries.length === 0 && edition.stats.judgedReports === 0) throw new Error(`daily ${date}: nothing judged in its window`);
+  // Leave the slot open for late analysis. Missing issues are monitored separately.
+  if (edition.entries.length === 0 && edition.stats.judgedReports === 0) throw new EmptyDailyWindow(`daily ${date}: nothing judged in its window`);
   const issue = arrangeDaily(edition.entries);
   const [lead, ...rest] = issue.main;
   const highlights = rest.slice(0, DAILY_HIGHLIGHTS).map((e) => e.entry.itemId);
@@ -311,7 +314,7 @@ const nextMonth = (label: string) => {
 /**
  * The scheduled run (every half hour): every issue due by `now` that does not exist yet, oldest first.
  * The newest one appears at the first run after it falls due (above); a long stop or an older gap is
- * filled too. A kind with no issue yet only gets its latest due one. An issue that fails does not hold
+ * filled too. Daily catch-up starts with the first live material, even before issue one. A failure does not hold
  * up the others; at most `limit` issues are written per run, the next run continues.
  */
 export async function composeDueReports(now = new Date(), limit = 8): Promise<{ generated: string[]; failed: string[] }> {
@@ -324,19 +327,31 @@ export async function composeDueReports(now = new Date(), limit = 8): Promise<{ 
   ];
   // Weeklies and monthlies sum up dailies: a period that ended before the site's first daily has nothing to sum
   // up and is not due (a site started mid-month would otherwise fail that month's issue on every run).
-  const [{ first: firstDaily }] = await sql<{ first: string | null }[]>`SELECT min(key) AS first FROM reports WHERE kind = 'daily'`;
+  const [{ earliest }] = await sql<{ earliest: Date | null }[]>`
+    SELECT min(p.timeline_at) AS earliest FROM publications p WHERE ${listedCondition(now)} AND NOT p.backfill`;
+  const firstWindow = earliest && addDays(dueDaily(earliest), 1);
+  let firstDaily: string | undefined;
   kinds: for (const k of kinds) {
-    const have = new Set((await sql<{ key: string }[]>`SELECT key FROM reports WHERE kind = ${k.kind}`).map((r) => r.key));
-    const first = [...have].sort()[0] ?? k.due;
+    const have = new Set((await sql<{ key: string }[]>`SELECT key FROM reports WHERE kind = ${k.kind} ORDER BY key`).map((r) => r.key));
+    const oldest = have.values().next().value;
+    let first = oldest ?? k.due;
+    if (k.kind === "daily") {
+      firstDaily = oldest;
+      if (firstWindow && firstWindow < first) first = firstWindow;
+    }
     for (let key = first; key <= k.due; key = k.next(key)) {
       if (have.has(key)) continue;
       if (k.kind !== "daily" && (!firstDaily || k.end(key) < firstDaily)) continue;
       if (shutdownSignal.signal.aborted || generated.length >= limit) break kinds;
       try {
-        if (await k.compose(key) !== null) generated.push(`${k.kind}:${key}`);
+        if (await k.compose(key) !== null) {
+          generated.push(`${k.kind}:${key}`);
+          if (k.kind === "daily" && (!firstDaily || key < firstDaily)) firstDaily = key;
+        }
       } catch (error) {
         // An issue interrupted by the stop is not a failure: it is written after the restart.
         if (shutdownSignal.signal.aborted) break kinds;
+        if (error instanceof EmptyDailyWindow) continue;
         failed.push(`${k.kind}:${key}`);
         console.error(JSON.stringify({ level: "error", msg: "report failed", report: `${k.kind}:${key}`, error: logError(error) }));
       }

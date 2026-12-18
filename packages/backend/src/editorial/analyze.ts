@@ -172,7 +172,8 @@ export function normalizeStructure(data: z.infer<typeof StructureSchema>, a: Ana
     ? [String(a.xPost.text ?? a.title), String(a.xPost.quoted?.text ?? "")]
     : [a.bodyText ?? a.excerpt ?? ""]).map(collapseWhitespace);
   // A title is not the unseen contents of a video/article, regardless of the model's confidence.
-  const scope = originals.some(Boolean) ? data.scope : "unknown";
+  const scope = !originals.some(Boolean) ? "unknown"
+    : data.scope === "unknown" && editorialPolicy().confirmedUpdate?.(a) ? "single" : data.scope;
   const grounded = (quote: string | null | undefined) => {
     const text = collapseWhitespace(quote ?? "");
     return text && visible.includes(text) && originals.some((original) => original.includes(text)) ? text : null;
@@ -248,8 +249,9 @@ async function runPrefilter(a: AnalyzeInputArticle, opts: StepOpts): Promise<Non
     attemptTag: opts.attemptTag,
   });
   // A BLOCK without text to back it (an original post that is only media or a link) counts as UNKNOWN (which goes on).
-  const label = res.data.label === "BLOCK" && missingEvidence(a) ? "UNKNOWN" : res.data.label;
-  return { label, reason: res.data.reason, model: res.model, receiptId: res.receiptId, reused: res.reused };
+  const confirmed = res.data.label !== "PASS" && editorialPolicy().confirmedUpdate?.(a);
+  const label = confirmed ? "PASS" : res.data.label === "BLOCK" && missingEvidence(a) ? "UNKNOWN" : res.data.label;
+  return { label, reason: confirmed ? "已核实的一手更新" : res.data.reason, model: res.model, receiptId: res.receiptId, reused: res.reused };
 }
 
 /** The production prefilter step, exposed separately so SelectBench can preserve partial receipt evidence. */

@@ -25,10 +25,28 @@ async function checkProducts() {
       }
     },
   });
+  // A source can have several paths. A successful sibling cannot clear a failed check.
+  const degraded = [...new Set(results.filter(result => result.error).map(result => result.sourceId))];
+  await sql`UPDATE sources SET health = CASE WHEN id = ANY(${degraded}::text[]) THEN 'degraded' ELSE 'ok' END
+    WHERE id = ANY(${[...active]}::text[]) AND enabled AND kind = 'external'`;
   return { paths: results };
 }
 
 export const productWatch = defineServerModule({
   name: "product-watch",
+  editorial: {
+    confirmedUpdate({ source, url, title, bodyText }) {
+      if (!source.firstParty || source.kind !== "external" || !source.tags?.includes("product-watch") || !bodyText) return false;
+      const page = URL.parse(url);
+      const change = page?.searchParams.get("socialhot_change");
+      if (!page || !change) return false;
+      return watchPaths.some(path => {
+        if (page.origin !== new URL(path.url).origin) return false;
+        if (path.kind === "tiers") return change.startsWith(`${path.sourceId}-tiers-`) && page.pathname === new URL(path.url).pathname;
+        return (path.kind === "section" || path.kind === "article") && change.startsWith(`${path.sourceId}-help-`)
+          && page.pathname.startsWith("/hc/en-us/articles/") && /帮助中心 (新增|更新)「/.test(title);
+      });
+    },
+  },
   schedules: [{ name: "product-watch.check", cron: "23 * * * *", when: collectionEnabled, run: checkProducts }],
 });

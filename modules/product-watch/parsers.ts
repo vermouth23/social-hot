@@ -29,6 +29,9 @@ export interface Lookup {
 
 export interface Play {
   updatedOn: string;
+  version?: string | null;
+  price?: string | null;
+  title?: string | null;
   notes: string | null;
   descriptionHash: string;
 }
@@ -104,7 +107,14 @@ export function parsePlay(html: string, id: string): Play {
   const description = about?.querySelector("[data-g-id]")?.textContent;
   const notes = section(/^What['’]s new$/i)?.textContent;
   if (!updatedOn || !description) throw new Error("Google Play 缺少 Updated on 或商品简介");
-  return { updatedOn, notes: notes ? clean(notes) : null, descriptionHash: hash(clean(description)) };
+  const field = (label: string) => [...document.querySelectorAll("div,span")]
+    .find(el => !el.children.length && clean(el.textContent) === label)?.nextElementSibling?.textContent;
+  const versionField = document.querySelector('[itemprop="softwareVersion"]');
+  const version = versionField?.getAttribute("content") || versionField?.textContent || field("Current Version");
+  const price = field("In-app purchases") || field("In-app products");
+  const title = document.querySelector("h1")?.textContent;
+  return { updatedOn, notes: notes ? clean(notes) : null, descriptionHash: hash(clean(description)),
+    version: version ? clean(version) : null, price: price && /\d/.test(price) ? clean(price) : null, title: title ? clean(title) : null };
 }
 
 export function parseTiers(html: string): string {
